@@ -9,12 +9,40 @@
    allows switching providers by setting environment variables.
 */
 
-type Message = { role: string; content: string };
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
 
-const buildGeminiPrompt = (messages: Message[]) => {
-  // Convert chat-style messages into a single prompt. We keep role markers
-  // so the model can understand system/user distinctions.
-  return messages.map((m) => `<${m.role}>\n${m.content}`).join("\n\n");
+export type MessageContent = string | ContentPart[];
+
+export type Message = { role: string; content: MessageContent };
+
+// Gemini uses a different structure for multimodal parts.
+const buildGeminiParts = (content: MessageContent) => {
+  if (typeof content === "string") {
+    return [{ text: content }];
+  }
+
+  return content.map((part) => {
+    if (part.type === "text") {
+      return { text: part.text };
+    } else if (part.type === "image_url") {
+      // Extract base64 and mime type from data URL
+      const match = part.image_url.url.match(/^data:(image\/[a-zA-Z+]+);base64,(.+)$/);
+      if (match) {
+        return {
+          inlineData: {
+            mimeType: match[1],
+            data: match[2]
+          }
+        };
+      }
+      // If it's just a regular URL, Gemini API needs it fetched first,
+      // but assuming we only send base64 data URLs in this project.
+      throw new Error("Only base64 data URLs are supported for Gemini images in this adapter.");
+    }
+    return { text: "" };
+  });
 };
 
 export const createClient = () => {
@@ -28,7 +56,7 @@ export const createClient = () => {
             // Use the v1beta generateContent endpoint (current stable API)
             const contents = messages.map((msg) => ({
               role: msg.role === "system" || msg.role === "user" ? "user" : "model",
-              parts: [{ text: msg.content }],
+              parts: buildGeminiParts(msg.content),
             }));
 
             const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
@@ -119,3 +147,4 @@ export const createClient = () => {
 };
 
 export const DEFAULT_MODEL = process.env.GEMINI_API_KEY ? "gemini-2.5-flash" : "gpt-4o-mini";
+export const VISION_MODEL = process.env.GEMINI_API_KEY ? "gemini-1.5-flash" : "gpt-4o";

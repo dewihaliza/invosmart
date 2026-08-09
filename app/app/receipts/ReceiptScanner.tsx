@@ -10,6 +10,8 @@ type ReceiptData = {
   notes: string;
 };
 
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5MB
+
 export const ReceiptScanner = ({
   onScanSuccess,
 }: {
@@ -50,12 +52,16 @@ export const ReceiptScanner = ({
     }
   };
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const processFile = (file: File | undefined) => {
     if (!file) return;
 
     if (!file.type.startsWith("image/")) {
       setError("Hanya file gambar yang diperbolehkan.");
+      return;
+    }
+
+    if (file.size > MAX_IMAGE_BYTES) {
+      setError("Ukuran gambar melebihi batas 5MB.");
       return;
     }
 
@@ -68,23 +74,13 @@ export const ReceiptScanner = ({
     reader.readAsDataURL(file);
   };
 
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    processFile(e.target.files?.[0]);
+  };
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    const file = e.dataTransfer.files?.[0];
-    if (!file) return;
-
-    if (!file.type.startsWith("image/")) {
-      setError("Hanya file gambar yang diperbolehkan.");
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const base64 = event.target?.result as string;
-      setPreview(base64);
-      processImage(base64);
-    };
-    reader.readAsDataURL(file);
+    processFile(e.dataTransfer.files?.[0]);
   };
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
@@ -175,6 +171,13 @@ export const ReceiptScanner = ({
                     <span className="text-xs text-text/50 uppercase tracking-wider">Klien / Vendor</span>
                     <p className="text-base font-medium text-text mt-1">{result.client}</p>
                   </div>
+
+                  {result.dueAt && (
+                    <div>
+                      <span className="text-xs text-text/50 uppercase tracking-wider">Jatuh Tempo</span>
+                      <p className="text-sm text-text/80 mt-1">{new Date(result.dueAt).toLocaleDateString("id-ID")}</p>
+                    </div>
+                  )}
 
                   {result.notes && (
                     <div>

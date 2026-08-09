@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
-import { createClient, DEFAULT_MODEL } from "@/lib/ai";
+import { createClient, VISION_MODEL, type Message } from "@/lib/ai";
 import { z } from "zod";
 
 import { enforceHttps } from "@/lib/security";
@@ -22,8 +22,24 @@ Given a base64 encoded image of a receipt, return a JSON object with this struct
 Only respond with JSON.
 `;
 
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5MB
+
 const requestSchema = z.object({
-  image: z.string().min(1, "Image is required"),
+  image: z.string().min(1, "Image is required").refine(
+    (base64) => {
+      // Very rough size check based on string length: length * (3/4) - padding
+      const sizeInBytes = base64.length * 0.75;
+      return sizeInBytes <= MAX_IMAGE_BYTES;
+    },
+    { message: "Image size exceeds 5MB limit" }
+  ).refine(
+    (base64) => {
+      return base64.startsWith("data:image/jpeg;") ||
+             base64.startsWith("data:image/png;") ||
+             base64.startsWith("data:image/webp;");
+    },
+    { message: "Only JPEG, PNG, or WEBP images are supported" }
+  )
 });
 
 const fallbackDraft = {
@@ -59,7 +75,7 @@ const scanReceipt = async (request: NextRequest) => {
 
   if (!session?.user?.id) {
     if (isTesting) {
-      session = { user: { id: "test-user" }, expires: new Date(Date.now() + 1000 * 60 * 60).toISOString() } as any;
+      session = { user: { id: "test-user" } } as unknown as { user: { id: string } };
     } else {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -80,7 +96,7 @@ const scanReceipt = async (request: NextRequest) => {
 
   if (!parsedPayload.success) {
     return NextResponse.json(
-      { error: "Image tidak valid", fallback: fallbackDraft },
+      { error: parsedPayload.error.errors[0]?.message || "Image tidak valid", fallback: fallbackDraft },
       { status: 400 },
     );
   }
@@ -88,38 +104,32 @@ const scanReceipt = async (request: NextRequest) => {
   try {
     const client = createClient();
 
-    // Need to correctly format the image prompt based on the API being used.
-    // OpenAI and Gemini might handle images differently in their API structure
-    // If the createClient in lib/ai is abstracting this, we might need to modify it or
-    // use a generic structure if it supports multimodal.
-    // Assuming createClient supports standard openAI vision format.
+    const messages: Message[] = [
+      { role: "system", content: systemPrompt },
+      {
+        role: "user",
+        content: [
+           { type: "text", text: "Parse this receipt." },
+           {
+             type: "image_url",
+             image_url: {
+               url: parsedPayload.data.image,
+             },
+           }
+        ]
+      },
+    ];
 
     const aiRes = await client.chat.completions.create({
-      model: DEFAULT_MODEL, // This might need to be a vision capable model like gpt-4o or gemini-1.5-flash
-      messages: [
-        { role: "system", content: systemPrompt },
-        {
-          role: "user",
-          content: [
-             { type: "text", text: "Parse this receipt." },
-             {
-               type: "image_url",
-               image_url: {
-                 url: parsedPayload.data.image, // expected format "data:image/jpeg;base64,..."
-               },
-             }
-          ] as unknown as string // Coerce types as client interface definition might not support multimodal structure directly
-        },
-      ],
-      temperature: 0.1, // low temperature for better parsing accuracy
+      model: VISION_MODEL,
+      messages,
+      temperature: 0.1,
     });
 
     const rawContent = aiRes.choices[0]?.message?.content ?? "{}";
     const cleaned = rawContent.replace(/```json|```/g, "").trim();
     const jsonPayload = JSON.parse(extractJson(cleaned));
 
-    // We can reuse the AIInvoiceSchema since the output structure is the same
-    // Or create a new one if it differs
     const { AIInvoiceSchema } = await import("@/lib/schemas");
     const validated = AIInvoiceSchema.parse(jsonPayload);
 
@@ -129,10 +139,10 @@ const scanReceipt = async (request: NextRequest) => {
     });
 
     return NextResponse.json({ data: validated });
-  } catch (e: unknown) {
-    console.error(e)
+  } catch (error: unknown) {
+    console.error("Receipt Scan Error:", error);
     return NextResponse.json(
-      { error: "Invalid AI response", fallback: fallbackDraft, detail: e instanceof Error ? e.message : "Unknown error" },
+      { error: "Failed to process receipt image", fallback: fallbackDraft },
       { status: 400 },
     );
   }
